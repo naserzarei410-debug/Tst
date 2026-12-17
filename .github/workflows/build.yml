@@ -1,0 +1,446 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.5"
+
+      - name: Remove old files and generate Android project
+        run: |
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
+          mkdir -p "$(dirname ".gitignore")"
+          cat > ".gitignore" <<'EOF_FILE'
+          .gradle/
+          build/
+          app/build/
+          local.properties
+          *.apk
+          EOF_FILE
+          mkdir -p "$(dirname "README.md")"
+          cat > "README.md" <<'EOF_FILE'
+          # برش PDF (PDF Cutter)
+
+          اپ اندروید برای جدا کردن صفحات دلخواه از یک PDF (بازه‌ای یا دستی).
+          APK به‌صورت خودکار توسط GitHub Actions ساخته می‌شود و در بخش Releases قرار می‌گیرد.
+          EOF_FILE
+          mkdir -p "$(dirname "settings.gradle.kts")"
+          cat > "settings.gradle.kts" <<'EOF_FILE'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "PdfCutter"
+          include(":app")
+          EOF_FILE
+          mkdir -p "$(dirname "build.gradle.kts")"
+          cat > "build.gradle.kts" <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF_FILE
+          mkdir -p "$(dirname "gradle.properties")"
+          cat > "gradle.properties" <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          EOF_FILE
+          mkdir -p "$(dirname "app/build.gradle.kts")"
+          cat > "app/build.gradle.kts" <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.pdfcutter.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.pdfcutter.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.10" }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+
+              packaging {
+                  resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.02.00"))
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.activity:activity-compose:1.8.2")
+              implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+              implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+          }
+          EOF_FILE
+          mkdir -p "$(dirname "app/src/main/AndroidManifest.xml")"
+          cat > "app/src/main/AndroidManifest.xml" <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:allowBackup="false"
+                  android:label="برش PDF"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p "$(dirname "app/src/main/java/com/pdfcutter/app/MainActivity.kt")"
+          cat > "app/src/main/java/com/pdfcutter/app/MainActivity.kt" <<'EOF_FILE'
+          package com.pdfcutter.app
+
+          import android.content.Context
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.OpenableColumns
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.rememberLauncherForActivityResult
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.lazy.grid.GridCells
+          import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.OutlinedButton
+          import androidx.compose.material3.OutlinedTextField
+          import androidx.compose.material3.Surface
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.CompositionLocalProvider
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberCoroutineScope
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.platform.LocalLayoutDirection
+          import androidx.compose.ui.unit.LayoutDirection
+          import androidx.compose.ui.unit.dp
+          import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+          import com.tom_roush.pdfbox.pdmodel.PDDocument
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.File
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  PDFBoxResourceLoader.init(applicationContext)
+                  setContent {
+                      MaterialTheme {
+                          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                              Surface(modifier = Modifier.fillMaxSize()) { PdfCutterApp() }
+                          }
+                      }
+                  }
+              }
+          }
+
+          fun normalizeDigits(s: String): String {
+              val sb = StringBuilder()
+              for (c in s) {
+                  val r: Char = when (c) {
+                      in '\u06F0'..'\u06F9' -> '0' + (c - '\u06F0')
+                      in '\u0660'..'\u0669' -> '0' + (c - '\u0660')
+                      '\u060C', '\u061B', ';' -> ','
+                      '\u2013', '\u2014', '\u0640', '\u2212' -> '-'
+                      else -> c
+                  }
+                  sb.append(r)
+              }
+              return sb.toString()
+          }
+
+          // ورودی مثل: 20-40, 45, 50-52  ->  مجموعه صفحات
+          fun parseRanges(raw: String, max: Int): Pair<Set<Int>, String?> {
+              val out = sortedSetOf<Int>()
+              val parts = normalizeDigits(raw).split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+              if (parts.isEmpty()) return Pair(emptySet(), "بازه‌ای وارد نشده است")
+              for (p in parts) {
+                  val seg = p.split('-')
+                  val a = seg[0].toIntOrNull()
+                  val b = when (seg.size) {
+                      1 -> a
+                      2 -> seg[1].toIntOrNull()
+                      else -> null
+                  }
+                  if (a == null || b == null) return Pair(emptySet(), "ورودی نامعتبر: $p")
+                  val lo = minOf(a, b)
+                  val hi = maxOf(a, b)
+                  if (lo < 1 || hi > max) return Pair(emptySet(), "خارج از محدوده (1 تا $max): $p")
+                  for (i in lo..hi) out.add(i)
+              }
+              return Pair(out, null)
+          }
+
+          fun displayName(ctx: Context, uri: Uri): String {
+              var name = "document.pdf"
+              ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                  val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                  if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+              }
+              return name
+          }
+
+          fun extractPages(ctx: Context, src: File, dest: Uri, pages: List<Int>) {
+              PDDocument.load(src).use { source ->
+                  PDDocument().use { target ->
+                      for (p in pages) {
+                          target.importPage(source.getPage(p - 1))
+                      }
+                      val stream = ctx.contentResolver.openOutputStream(dest)
+                          ?: throw IllegalStateException("امکان نوشتن فایل نیست")
+                      stream.use { target.save(it) }
+                  }
+              }
+          }
+
+          @Composable
+          fun PdfCutterApp() {
+              val ctx = androidx.compose.ui.platform.LocalContext.current
+              val scope = rememberCoroutineScope()
+
+              var fileName by remember { mutableStateOf("") }
+              var pageCount by remember { mutableStateOf(0) }
+              var selected by remember { mutableStateOf(setOf<Int>()) }
+              var rangeText by remember { mutableStateOf("") }
+              var error by remember { mutableStateOf<String?>(null) }
+              var status by remember { mutableStateOf("") }
+              var busy by remember { mutableStateOf(false) }
+
+              val sourceFile = remember { File(ctx.cacheDir, "source.pdf") }
+
+              val pickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                  if (uri != null) {
+                      scope.launch {
+                          busy = true
+                          status = "در حال خواندن فایل..."
+                          val result = withContext(Dispatchers.IO) {
+                              runCatching {
+                                  ctx.contentResolver.openInputStream(uri)!!.use { input ->
+                                      sourceFile.outputStream().use { output -> input.copyTo(output) }
+                                  }
+                                  val count = PDDocument.load(sourceFile).use { it.numberOfPages }
+                                  Pair(displayName(ctx, uri), count)
+                              }
+                          }
+                          result.onSuccess {
+                              fileName = it.first
+                              pageCount = it.second
+                              selected = emptySet()
+                              rangeText = ""
+                              error = null
+                              status = "فایل بارگذاری شد."
+                          }.onFailure {
+                              status = "خطا در خواندن فایل: ${it.message}"
+                          }
+                          busy = false
+                      }
+                  }
+              }
+
+              val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+                  if (uri != null) {
+                      scope.launch {
+                          busy = true
+                          status = "در حال ساخت PDF جدید..."
+                          val pages = selected.sorted()
+                          val result = withContext(Dispatchers.IO) {
+                              runCatching { extractPages(ctx, sourceFile, uri, pages) }
+                          }
+                          status = result.fold(
+                              onSuccess = { "انجام شد ✅ (${pages.size} صفحه ذخیره شد)" },
+                              onFailure = { "خطا: ${it.message}" }
+                          )
+                          busy = false
+                      }
+                  }
+              }
+
+              Column(
+                  modifier = Modifier.fillMaxSize().padding(16.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                  Text("برش PDF", style = MaterialTheme.typography.headlineSmall)
+
+                  Button(
+                      onClick = { pickLauncher.launch(arrayOf("application/pdf")) },
+                      enabled = !busy,
+                      modifier = Modifier.fillMaxWidth()
+                  ) { Text("انتخاب فایل PDF") }
+
+                  if (pageCount > 0) {
+                      Text("$fileName  —  $pageCount صفحه")
+
+                      Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(8.dp)
+                      ) {
+                          OutlinedTextField(
+                              value = rangeText,
+                              onValueChange = { rangeText = it },
+                              label = { Text("بازه، مثلا 20-40, 45, 50-52") },
+                              singleLine = true,
+                              modifier = Modifier.weight(1f)
+                          )
+                          Button(onClick = {
+                              val (set, err) = parseRanges(rangeText, pageCount)
+                              error = err
+                              if (err == null) {
+                                  selected = selected + set
+                                  rangeText = ""
+                              }
+                          }) { Text("افزودن") }
+                      }
+                      if (error != null) {
+                          Text(error!!, color = MaterialTheme.colorScheme.error)
+                      }
+
+                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                          OutlinedButton(onClick = { selected = (1..pageCount).toSet() }) { Text("انتخاب همه") }
+                          OutlinedButton(onClick = { selected = emptySet() }) { Text("پاک کردن انتخاب") }
+                      }
+
+                      Text("${selected.size} صفحه انتخاب شده  (برای انتخاب/لغو دستی روی شماره بزنید)")
+
+                      LazyVerticalGrid(
+                          columns = GridCells.Adaptive(56.dp),
+                          modifier = Modifier.weight(1f).fillMaxWidth()
+                      ) {
+                          items(pageCount) { idx ->
+                              val page = idx + 1
+                              val isSel = page in selected
+                              Box(
+                                  contentAlignment = Alignment.Center,
+                                  modifier = Modifier
+                                      .padding(3.dp)
+                                      .clip(RoundedCornerShape(8.dp))
+                                      .background(
+                                          if (isSel) MaterialTheme.colorScheme.primary
+                                          else MaterialTheme.colorScheme.surfaceVariant
+                                      )
+                                      .clickable {
+                                          selected = if (isSel) selected - page else selected + page
+                                      }
+                                      .padding(vertical = 12.dp)
+                              ) {
+                                  Text(
+                                      page.toString(),
+                                      color = if (isSel) MaterialTheme.colorScheme.onPrimary
+                                      else MaterialTheme.colorScheme.onSurfaceVariant
+                                  )
+                              }
+                          }
+                      }
+
+                      Button(
+                          onClick = {
+                              val base = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
+                              saveLauncher.launch("${base}_cut.pdf")
+                          },
+                          enabled = selected.isNotEmpty() && !busy,
+                          modifier = Modifier.fillMaxWidth()
+                      ) { Text("برش و ذخیره PDF جدید") }
+                  } else {
+                      Box(modifier = Modifier.weight(1f))
+                  }
+
+                  if (status.isNotEmpty()) Text(status)
+              }
+          }
+          EOF_FILE
+
+      - name: Commit cleaned repo with new project
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Replace old files with PDF Cutter Android project"
+            git push || echo "push failed (non-fatal)"
+          fi
+
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk PdfCutter.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PdfCutter-apk
+          path: PdfCutter.apk
+
+      - name: Publish release (direct download link)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: PdfCutter build ${{ github.run_number }}
+          files: PdfCutter.apk
